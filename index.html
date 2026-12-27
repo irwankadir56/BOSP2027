@@ -571,10 +571,10 @@
         <!-- ===================================================== -->
         <!-- 6. BACKUP & RESTORE                                   -->
         <!-- ===================================================== -->
-        <section id="tab-backup" class="tab-section hidden">
+        <section id="tab-backup" class="tab-section hidden space-y-5">
           <div class="bg-white rounded-2xl border border-orange-200/80 p-6 shadow-sm space-y-4">
             <div>
-              <h3 class="text-base font-extrabold text-slate-900">Backup &amp; Restore Data Aplikasi</h3>
+              <h3 class="text-base font-extrabold text-slate-900">Backup &amp; Restore Data Aplikasi (Lokal .JSON)</h3>
               <p class="text-xs text-slate-500">Cadangkan seluruh data (Master Sekolah, Format Nomor, Anggaran, Daftar Rekanan, dan Transaksi LPJ) ke file `.JSON` atau pulihkan kembali kapan saja.</p>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
@@ -585,6 +585,58 @@
                 ⬆️ Pulihkan / Restore Data (.JSON)
                 <input type="file" accept=".json,application/json" class="hidden" onchange="restoreDataJSON(event)" />
               </label>
+            </div>
+          </div>
+
+          <!-- Pengaturan & Sinkronisasi Firebase Cloud -->
+          <div class="bg-white rounded-2xl border border-sky-200 p-6 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 pb-3">
+              <div>
+                <h3 class="text-base font-extrabold text-slate-900">Sinkronisasi Cloud (Firebase Firestore)</h3>
+                <p class="text-xs text-slate-500">Hubungkan aplikasi ke Firebase agar seluruh data LPJ, Master Sekolah, dan Rekanan dapat dicadangkan &amp; dipulihkan antar perangkat.</p>
+              </div>
+              <span id="fb-status-badge" class="px-3 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                ⚪ Belum Terhubung
+              </span>
+            </div>
+
+            <div class="space-y-3 text-xs">
+              <div>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label for="fb-config-input" class="font-bold text-slate-700">Konfigurasi Firebase (Format JSON)</label>
+                  <button type="button" onclick="fillFirebaseConfigExample()" class="text-sky-700 hover:text-sky-900 font-bold text-[11px] underline">
+                    Lihat Contoh Format
+                  </button>
+                </div>
+                <textarea
+                  id="fb-config-input"
+                  rows="6"
+                  placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "...", "storageBucket": "...", "messagingSenderId": "...", "appId": "..." }'
+                  class="w-full border border-sky-300 rounded-xl p-3 font-mono text-[11px] bg-sky-50/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                ></textarea>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button type="button" onclick="saveAndConnectFirebase()" class="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl font-extrabold shadow-sm transition">
+                  🔗 Simpan &amp; Hubungkan Firebase
+                </button>
+                <button type="button" onclick="disconnectFirebase()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl font-bold transition">
+                  Putuskan Koneksi
+                </button>
+              </div>
+
+              <div class="pt-4 border-t border-sky-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button type="button" onclick="uploadDataToFirebase()" class="bg-indigo-600 hover:bg-indigo-700 text-white py-3 px-4 rounded-xl font-extrabold shadow-sm transition">
+                  ☁️ Simpan / Upload Data ke Firebase
+                </button>
+                <button type="button" onclick="downloadDataFromFirebase()" class="bg-teal-600 hover:bg-teal-700 text-white py-3 px-4 rounded-xl font-extrabold shadow-sm transition">
+                  📥 Ambil / Muat Data dari Firebase
+                </button>
+              </div>
+
+              <div id="fb-last-sync" class="text-[11px] text-slate-500 italic">
+                Belum ada riwayat sinkronisasi cloud.
+              </div>
             </div>
           </div>
         </section>
@@ -3639,7 +3691,244 @@
 
       const passInput = document.getElementById('login-password');
       if (passInput) passInput.focus();
+      if (typeof window.initFirebaseFromSavedConfig === 'function') {
+        window.initFirebaseFromSavedConfig();
+      }
     });
+  </script>
+
+  <!-- INTEGRASI FIREBASE FIRESTORE (MODULAR SDK v11.6.1) -->
+  <script type="module">
+    import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const STORAGE_FB_CONFIG = 'lpj_bosp_firebase_config_v1';
+    const DEFAULT_FB_CONFIG = {
+      apiKey: "AIzaSyDN7JtvjJ4bFRehIrR9CB6jCpTJD9EIMqg",
+      authDomain: "bosp2027.firebaseapp.com",
+      projectId: "bosp2027",
+      storageBucket: "bosp2027.firebasestorage.app",
+      messagingSenderId: "986017677422",
+      appId: "1:986017677422:web:07c1802b485824d200667f",
+      measurementId: "G-9HL7H11722"
+    };
+    let fbApp = null;
+    let fbAuth = null;
+    let fbDb = null;
+    let fbUser = null;
+
+    function setFbStatus(text, isConnected = false, isError = false) {
+      const badge = document.getElementById('fb-status-badge');
+      if (!badge) return;
+      if (isError) {
+        badge.className = 'px-3 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200';
+      } else if (isConnected) {
+        badge.className = 'px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200';
+      } else {
+        badge.className = 'px-3 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200';
+      }
+      badge.textContent = text;
+    }
+
+    function getActiveAppId() {
+      return typeof __app_id !== 'undefined' ? __app_id : 'okbosku-lpj-bosp';
+    }
+
+    async function connectFirebaseConfig(configObj) {
+      try {
+        if (fbApp) {
+          try { await deleteApp(fbApp); } catch (_) {}
+          fbApp = null;
+          fbAuth = null;
+          fbDb = null;
+          fbUser = null;
+        }
+        fbApp = initializeApp(configObj, 'okbosku-cloud');
+        fbAuth = getAuth(fbApp);
+        fbDb = getFirestore(fbApp);
+
+        // Gunakan custom token hanya jika project sesuai dengan environment default
+        const defaultEnvConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const isEnvProject = defaultEnvConfig && defaultEnvConfig.projectId === configObj.projectId;
+        try {
+          if (isEnvProject && typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            const cred = await signInWithCustomToken(fbAuth, __initial_auth_token);
+            fbUser = cred.user;
+          } else {
+            const cred = await signInAnonymously(fbAuth);
+            fbUser = cred.user;
+          }
+          setFbStatus('🟢 Terhubung ke Firebase', true, false);
+        } catch (authErr) {
+          const authCode = authErr && authErr.code ? authErr.code : '';
+          if (authCode === 'auth/configuration-not-found' || authCode === 'auth/operation-not-allowed') {
+            fbUser = null;
+            setFbStatus('🟡 Terhubung (Tanpa Auth)', true, false);
+          } else {
+            throw authErr;
+          }
+        }
+        return true;
+      } catch (err) {
+        console.error('Firebase connect error:', err);
+        setFbStatus('🔴 Gagal Terhubung', false, true);
+        showToast('Gagal menghubungkan Firebase: ' + (err.message || 'Periksa konfigurasi JSON'), 'error');
+        return false;
+      }
+    }
+
+    window.fillFirebaseConfigExample = function() {
+      const input = document.getElementById('fb-config-input');
+      if (!input) return;
+      input.value = JSON.stringify({
+        apiKey: "ISI_API_KEY_ANDA",
+        authDomain: "nama-project.firebaseapp.com",
+        projectId: "nama-project",
+        storageBucket: "nama-project.appspot.com",
+        messagingSenderId: "1234567890",
+        appId: "1:1234567890:web:abcdef123456"
+      }, null, 2);
+      showToast('Contoh format konfigurasi Firebase ditampilkan.');
+    };
+
+    window.saveAndConnectFirebase = async function() {
+      const input = document.getElementById('fb-config-input');
+      if (!input || !input.value.trim()) {
+        showToast('Masukkan konfigurasi JSON Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const parsed = JSON.parse(input.value.trim());
+        if (!parsed.apiKey || !parsed.projectId) {
+          showToast('Konfigurasi tidak lengkap. Minimal harus ada apiKey dan projectId.', 'error');
+          return;
+        }
+        const ok = await connectFirebaseConfig(parsed);
+        if (ok) {
+          localStorage.setItem(STORAGE_FB_CONFIG, JSON.stringify(parsed));
+          showToast('Firebase berhasil dihubungkan & disimpan!');
+        }
+      } catch (err) {
+        showToast('Format JSON tidak valid. Pastikan tanda kutip dan koma benar.', 'error');
+      }
+    };
+
+    window.disconnectFirebase = async function() {
+      localStorage.removeItem(STORAGE_FB_CONFIG);
+      if (fbApp) {
+        try { await deleteApp(fbApp); } catch (_) {}
+      }
+      fbApp = null;
+      fbAuth = null;
+      fbDb = null;
+      fbUser = null;
+      const input = document.getElementById('fb-config-input');
+      if (input) input.value = '';
+      setFbStatus('⚪ Belum Terhubung', false, false);
+      showToast('Koneksi Firebase diputuskan.');
+    };
+
+    window.uploadDataToFirebase = async function() {
+      if (!fbDb) {
+        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const appId = getActiveAppId();
+        const userId = fbUser ? fbUser.uid : 'default-school';
+        const payload = {
+          schoolData,
+          budgetData,
+          transactions,
+          rekananList,
+          komponenList,
+          subKegiatanList,
+          updatedAt: new Date().toISOString()
+        };
+        const ref = doc(fbDb, 'artifacts', appId, 'users', userId, 'lpj_bosp', 'backup');
+        await setDoc(ref, payload);
+        const lastEl = document.getElementById('fb-last-sync');
+        if (lastEl) lastEl.textContent = 'Terakhir di-upload ke Cloud: ' + new Date().toLocaleString('id-ID');
+        showToast('Seluruh data berhasil disimpan ke Firebase Cloud!');
+      } catch (err) {
+        console.error('Upload error:', err);
+        showToast('Gagal upload ke Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
+      }
+    };
+
+    window.downloadDataFromFirebase = async function() {
+      if (!fbDb) {
+        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const appId = getActiveAppId();
+        const userId = fbUser ? fbUser.uid : 'default-school';
+        const ref = doc(fbDb, 'artifacts', appId, 'users', userId, 'lpj_bosp', 'backup');
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          showToast('Belum ada data backup tersimpan di Firebase.', 'error');
+          return;
+        }
+        const parsed = snap.data();
+        if (parsed.schoolData) {
+          schoolData = {
+            ...DEFAULT_SCHOOL,
+            ...parsed.schoolData,
+            formatNomor: { ...DEFAULT_SCHOOL.formatNomor, ...(parsed.schoolData.formatNomor || {}) }
+          };
+          saveToStorage(STORAGE_SCHOOL, schoolData);
+        }
+        if (parsed.budgetData) {
+          budgetData = { ...DEFAULT_BUDGET, ...parsed.budgetData };
+          saveToStorage(STORAGE_BUDGET, budgetData);
+        }
+        if (Array.isArray(parsed.transactions)) {
+          transactions = parsed.transactions;
+          saveToStorage(STORAGE_TRX, transactions);
+        }
+        if (Array.isArray(parsed.rekananList)) {
+          rekananList = parsed.rekananList;
+          saveToStorage(STORAGE_REKANAN, rekananList);
+        }
+        if (Array.isArray(parsed.komponenList)) {
+          komponenList = parsed.komponenList;
+          saveToStorage(STORAGE_KOMPONEN, komponenList);
+        }
+        if (Array.isArray(parsed.subKegiatanList)) {
+          subKegiatanList = parsed.subKegiatanList;
+          saveToStorage(STORAGE_SUB_KEGIATAN, subKegiatanList);
+        }
+        updateHeaderSchool();
+        renderDashboard();
+        renderLaporan();
+        fillSchoolForm();
+        const lastEl = document.getElementById('fb-last-sync');
+        if (lastEl && parsed.updatedAt) {
+          lastEl.textContent = 'Data dimuat dari Cloud (simpanan: ' + new Date(parsed.updatedAt).toLocaleString('id-ID') + ')';
+        }
+        showToast('Data berhasil dimuat dari Firebase Cloud!');
+      } catch (err) {
+        console.error('Download error:', err);
+        showToast('Gagal mengambil data dari Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
+      }
+    };
+
+    window.initFirebaseFromSavedConfig = async function() {
+      const saved = localStorage.getItem(STORAGE_FB_CONFIG);
+      const input = document.getElementById('fb-config-input');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (input) input.value = JSON.stringify(parsed, null, 2);
+          await connectFirebaseConfig(parsed);
+        } catch (_) {}
+      } else {
+        if (input) input.value = JSON.stringify(DEFAULT_FB_CONFIG, null, 2);
+        await connectFirebaseConfig(DEFAULT_FB_CONFIG);
+      }
+    };
   </script>
 </body>
 </html>
