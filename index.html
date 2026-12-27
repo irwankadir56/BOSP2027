@@ -592,12 +592,29 @@
           <div class="bg-white rounded-2xl border border-sky-200 p-6 shadow-sm space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 pb-3">
               <div>
-                <h3 class="text-base font-extrabold text-slate-900">Sinkronisasi Cloud (Firebase Firestore)</h3>
-                <p class="text-xs text-slate-500">Hubungkan aplikasi ke Firebase agar seluruh data LPJ, Master Sekolah, dan Rekanan dapat dicadangkan &amp; dipulihkan antar perangkat.</p>
+                <h3 class="text-base font-extrabold text-slate-900">Sinkronisasi Cloud (Firebase Firestore &amp; GitHub)</h3>
+                <p class="text-xs text-slate-500">Hubungkan aplikasi ke Firebase <b>bosp2027</b> dan login dengan akun <b>GitHub</b> agar data tersinkronisasi otomatis antar komputer.</p>
               </div>
               <span id="fb-status-badge" class="px-3 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
                 ⚪ Belum Terhubung
               </span>
+            </div>
+
+            <!-- Panel Login GitHub & ID Sekolah Bersama -->
+            <div class="bg-sky-50/60 border border-sky-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1 text-xs">
+                <div class="font-extrabold text-slate-900">Akun GitHub &amp; Sinkronisasi Otomatis</div>
+                <div id="fb-auth-info" class="text-[11px] text-slate-600">Status: Belum login GitHub (menggunakan ID dokumen bersama: <code class="font-mono font-bold text-sky-900">default-school</code>)</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="btn-github-login" onclick="loginWithGitHub()" class="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-sm flex items-center gap-2 transition">
+                  <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
+                  <span>Login dengan GitHub</span>
+                </button>
+                <button type="button" id="btn-github-logout" onclick="logoutGitHub()" class="hidden bg-rose-100 hover:bg-rose-200 text-rose-700 px-3.5 py-2 rounded-xl text-xs font-bold transition">
+                  Keluar GitHub
+                </button>
+              </div>
             </div>
 
             <div class="space-y-3 text-xs">
@@ -3700,11 +3717,18 @@
   <!-- INTEGRASI FIREBASE FIRESTORE (MODULAR SDK v11.6.1) -->
   <script type="module">
     import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import {
+      getAuth,
+      signInAnonymously,
+      signInWithCustomToken,
+      signInWithPopup,
+      GithubAuthProvider,
+      signOut,
+      onAuthStateChanged
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-    const STORAGE_FB_CONFIG = 'lpj_bosp_firebase_config_v1';
-    const DEFAULT_FB_CONFIG = {
+    const DEFAULT_BOSP_FIREBASE_CONFIG = {
       apiKey: "AIzaSyDN7JtvjJ4bFRehIrR9CB6jCpTJD9EIMqg",
       authDomain: "bosp2027.firebaseapp.com",
       projectId: "bosp2027",
@@ -3713,10 +3737,14 @@
       appId: "1:986017677422:web:07c1802b485824d200667f",
       measurementId: "G-9HL7H11722"
     };
+
+    const STORAGE_FB_CONFIG = 'lpj_bosp_firebase_config_v1';
     let fbApp = null;
     let fbAuth = null;
     let fbDb = null;
     let fbUser = null;
+    let fbUnsubscribeSnapshot = null;
+    let fbIsApplyingRemote = false;
 
     function setFbStatus(text, isConnected = false, isError = false) {
       const badge = document.getElementById('fb-status-badge');
@@ -3731,147 +3759,36 @@
       badge.textContent = text;
     }
 
+    function updateGithubAuthUI(user) {
+      const info = document.getElementById('fb-auth-info');
+      const btnLogin = document.getElementById('btn-github-login');
+      const btnLogout = document.getElementById('btn-github-logout');
+      const isGithubUser = user && user.providerData && user.providerData.some(p => p.providerId === 'github.com');
+
+      if (info) {
+        if (isGithubUser) {
+          info.innerHTML = `Status: <b class="text-emerald-700">Login GitHub aktif</b> (${escapeHtml(user.displayName || user.email || user.uid)}) &bull; Sync otomatis ke <code class="font-mono font-bold text-sky-900">default-school</code>`;
+        } else {
+          info.innerHTML = `Status: Belum login GitHub (menggunakan ID dokumen bersama: <code class="font-mono font-bold text-sky-900">default-school</code>)`;
+        }
+      }
+      if (btnLogin) btnLogin.classList.toggle('hidden', Boolean(isGithubUser));
+      if (btnLogout) btnLogout.classList.toggle('hidden', !isGithubUser);
+    }
+
     function getActiveAppId() {
       return typeof __app_id !== 'undefined' ? __app_id : 'okbosku-lpj-bosp';
     }
 
-    async function connectFirebaseConfig(configObj) {
-      try {
-        if (fbApp) {
-          try { await deleteApp(fbApp); } catch (_) {}
-          fbApp = null;
-          fbAuth = null;
-          fbDb = null;
-          fbUser = null;
-        }
-        fbApp = initializeApp(configObj, 'okbosku-cloud');
-        fbAuth = getAuth(fbApp);
-        fbDb = getFirestore(fbApp);
-
-        // Gunakan custom token hanya jika project sesuai dengan environment default
-        const defaultEnvConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
-        const isEnvProject = defaultEnvConfig && defaultEnvConfig.projectId === configObj.projectId;
-        try {
-          if (isEnvProject && typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            const cred = await signInWithCustomToken(fbAuth, __initial_auth_token);
-            fbUser = cred.user;
-          } else {
-            const cred = await signInAnonymously(fbAuth);
-            fbUser = cred.user;
-          }
-          setFbStatus('🟢 Terhubung ke Firebase', true, false);
-        } catch (authErr) {
-          const authCode = authErr && authErr.code ? authErr.code : '';
-          if (authCode === 'auth/configuration-not-found' || authCode === 'auth/operation-not-allowed') {
-            fbUser = null;
-            setFbStatus('🟡 Terhubung (Tanpa Auth)', true, false);
-          } else {
-            throw authErr;
-          }
-        }
-        return true;
-      } catch (err) {
-        console.error('Firebase connect error:', err);
-        setFbStatus('🔴 Gagal Terhubung', false, true);
-        showToast('Gagal menghubungkan Firebase: ' + (err.message || 'Periksa konfigurasi JSON'), 'error');
-        return false;
-      }
+    function getSharedDocRef() {
+      const appId = getActiveAppId();
+      return doc(fbDb, 'artifacts', appId, 'public', 'data', 'lpj_bosp_shared', 'default-school');
     }
 
-    window.fillFirebaseConfigExample = function() {
-      const input = document.getElementById('fb-config-input');
-      if (!input) return;
-      input.value = JSON.stringify({
-        apiKey: "ISI_API_KEY_ANDA",
-        authDomain: "nama-project.firebaseapp.com",
-        projectId: "nama-project",
-        storageBucket: "nama-project.appspot.com",
-        messagingSenderId: "1234567890",
-        appId: "1:1234567890:web:abcdef123456"
-      }, null, 2);
-      showToast('Contoh format konfigurasi Firebase ditampilkan.');
-    };
-
-    window.saveAndConnectFirebase = async function() {
-      const input = document.getElementById('fb-config-input');
-      if (!input || !input.value.trim()) {
-        showToast('Masukkan konfigurasi JSON Firebase terlebih dahulu.', 'error');
-        return;
-      }
+    function applyCloudPayload(parsed) {
+      if (!parsed) return;
+      fbIsApplyingRemote = true;
       try {
-        const parsed = JSON.parse(input.value.trim());
-        if (!parsed.apiKey || !parsed.projectId) {
-          showToast('Konfigurasi tidak lengkap. Minimal harus ada apiKey dan projectId.', 'error');
-          return;
-        }
-        const ok = await connectFirebaseConfig(parsed);
-        if (ok) {
-          localStorage.setItem(STORAGE_FB_CONFIG, JSON.stringify(parsed));
-          showToast('Firebase berhasil dihubungkan & disimpan!');
-        }
-      } catch (err) {
-        showToast('Format JSON tidak valid. Pastikan tanda kutip dan koma benar.', 'error');
-      }
-    };
-
-    window.disconnectFirebase = async function() {
-      localStorage.removeItem(STORAGE_FB_CONFIG);
-      if (fbApp) {
-        try { await deleteApp(fbApp); } catch (_) {}
-      }
-      fbApp = null;
-      fbAuth = null;
-      fbDb = null;
-      fbUser = null;
-      const input = document.getElementById('fb-config-input');
-      if (input) input.value = '';
-      setFbStatus('⚪ Belum Terhubung', false, false);
-      showToast('Koneksi Firebase diputuskan.');
-    };
-
-    window.uploadDataToFirebase = async function() {
-      if (!fbDb) {
-        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
-        return;
-      }
-      try {
-        const appId = getActiveAppId();
-        const userId = fbUser ? fbUser.uid : 'default-school';
-        const payload = {
-          schoolData,
-          budgetData,
-          transactions,
-          rekananList,
-          komponenList,
-          subKegiatanList,
-          updatedAt: new Date().toISOString()
-        };
-        const ref = doc(fbDb, 'artifacts', appId, 'users', userId, 'lpj_bosp', 'backup');
-        await setDoc(ref, payload);
-        const lastEl = document.getElementById('fb-last-sync');
-        if (lastEl) lastEl.textContent = 'Terakhir di-upload ke Cloud: ' + new Date().toLocaleString('id-ID');
-        showToast('Seluruh data berhasil disimpan ke Firebase Cloud!');
-      } catch (err) {
-        console.error('Upload error:', err);
-        showToast('Gagal upload ke Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
-      }
-    };
-
-    window.downloadDataFromFirebase = async function() {
-      if (!fbDb) {
-        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
-        return;
-      }
-      try {
-        const appId = getActiveAppId();
-        const userId = fbUser ? fbUser.uid : 'default-school';
-        const ref = doc(fbDb, 'artifacts', appId, 'users', userId, 'lpj_bosp', 'backup');
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-          showToast('Belum ada data backup tersimpan di Firebase.', 'error');
-          return;
-        }
-        const parsed = snap.data();
         if (parsed.schoolData) {
           schoolData = {
             ...DEFAULT_SCHOOL,
@@ -3906,8 +3823,218 @@
         fillSchoolForm();
         const lastEl = document.getElementById('fb-last-sync');
         if (lastEl && parsed.updatedAt) {
-          lastEl.textContent = 'Data dimuat dari Cloud (simpanan: ' + new Date(parsed.updatedAt).toLocaleString('id-ID') + ')';
+          lastEl.textContent = 'Sinkronisasi otomatis aktif (update terakhir: ' + new Date(parsed.updatedAt).toLocaleString('id-ID') + ')';
         }
+      } finally {
+        setTimeout(() => { fbIsApplyingRemote = false; }, 150);
+      }
+    }
+
+    function startRealtimeListener() {
+      if (!fbDb) return;
+      if (fbUnsubscribeSnapshot) {
+        fbUnsubscribeSnapshot();
+        fbUnsubscribeSnapshot = null;
+      }
+      fbUnsubscribeSnapshot = onSnapshot(
+        getSharedDocRef(),
+        (snap) => {
+          if (!snap.exists()) return;
+          applyCloudPayload(snap.data());
+        },
+        (err) => {
+          console.error('Realtime sync error:', err);
+        }
+      );
+    }
+
+    async function connectFirebaseConfig(configObj) {
+      try {
+        if (fbUnsubscribeSnapshot) {
+          fbUnsubscribeSnapshot();
+          fbUnsubscribeSnapshot = null;
+        }
+        if (fbApp) {
+          try { await deleteApp(fbApp); } catch (_) {}
+          fbApp = null;
+          fbAuth = null;
+          fbDb = null;
+          fbUser = null;
+        }
+        fbApp = initializeApp(configObj, 'okbosku-cloud');
+        fbAuth = getAuth(fbApp);
+        fbDb = getFirestore(fbApp);
+
+        onAuthStateChanged(fbAuth, (user) => {
+          if (user) {
+            fbUser = user;
+            updateGithubAuthUI(user);
+            startRealtimeListener();
+          } else {
+            updateGithubAuthUI(null);
+          }
+        });
+
+        let isDefaultEnvProject = false;
+        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+          try {
+            const envCfg = JSON.parse(__firebase_config);
+            isDefaultEnvProject = envCfg && envCfg.projectId === configObj.projectId;
+          } catch (_) {}
+        }
+
+        if (isDefaultEnvProject && typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          const cred = await signInWithCustomToken(fbAuth, __initial_auth_token);
+          fbUser = cred.user;
+        } else if (!fbAuth.currentUser) {
+          try {
+            const cred = await signInAnonymously(fbAuth);
+            fbUser = cred.user;
+          } catch (authErr) {
+            if (authErr && (authErr.code === 'auth/admin-restricted-operation' || authErr.code === 'auth/configuration-not-found')) {
+              fbUser = { uid: 'default-school', isAnonymous: true };
+              setFbStatus('🟢 Terhubung (Sync GitHub / Publik)', true, false);
+              startRealtimeListener();
+              return true;
+            }
+            throw authErr;
+          }
+        } else {
+          fbUser = fbAuth.currentUser;
+        }
+
+        startRealtimeListener();
+        setFbStatus('🟢 Terhubung & Live Sync', true, false);
+        return true;
+      } catch (err) {
+        console.error('Firebase connect error:', err);
+        setFbStatus('🔴 Gagal Terhubung', false, true);
+        showToast('Gagal menghubungkan Firebase: ' + (err.message || 'Periksa konfigurasi JSON'), 'error');
+        return false;
+      }
+    }
+
+    window.loginWithGitHub = async function() {
+      if (!fbAuth) {
+        await connectFirebaseConfig(DEFAULT_BOSP_FIREBASE_CONFIG);
+      }
+      try {
+        const provider = new GithubAuthProvider();
+        const cred = await signInWithPopup(fbAuth, provider);
+        fbUser = cred.user;
+        updateGithubAuthUI(fbUser);
+        startRealtimeListener();
+        setFbStatus('🟢 Terhubung via GitHub', true, false);
+        showToast('Berhasil login dengan GitHub: ' + (fbUser.displayName || fbUser.email || ''));
+      } catch (err) {
+        if (err && err.code === 'auth/unauthorized-domain') {
+          const host = window.location.hostname || '(domain saat ini)';
+          showToast(`Domain "${host}" belum diizinkan di Firebase Console → Authentication → Settings → Authorized domains.`, 'error');
+        } else {
+          console.error('GitHub login error:', err);
+          showToast('Gagal login GitHub: ' + (err.message || 'Periksa OAuth App & Authorized domains'), 'error');
+        }
+      }
+    };
+
+    window.logoutGitHub = async function() {
+      if (!fbAuth) return;
+      try {
+        await signOut(fbAuth);
+        updateGithubAuthUI(null);
+        showToast('Berhasil keluar dari akun GitHub.');
+      } catch (err) {
+        showToast('Gagal keluar GitHub: ' + err.message, 'error');
+      }
+    };
+
+    window.fillFirebaseConfigExample = function() {
+      const input = document.getElementById('fb-config-input');
+      if (!input) return;
+      input.value = JSON.stringify(DEFAULT_BOSP_FIREBASE_CONFIG, null, 2);
+      showToast('Konfigurasi Firebase bosp2027 ditampilkan.');
+    };
+
+    window.saveAndConnectFirebase = async function() {
+      const input = document.getElementById('fb-config-input');
+      if (!input || !input.value.trim()) {
+        showToast('Masukkan konfigurasi JSON Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const parsed = JSON.parse(input.value.trim());
+        if (!parsed.apiKey || !parsed.projectId) {
+          showToast('Konfigurasi tidak lengkap. Minimal harus ada apiKey dan projectId.', 'error');
+          return;
+        }
+        const ok = await connectFirebaseConfig(parsed);
+        if (ok) {
+          localStorage.setItem(STORAGE_FB_CONFIG, JSON.stringify(parsed));
+          showToast('Firebase berhasil dihubungkan & Live Sync aktif!');
+        }
+      } catch (err) {
+        showToast('Format JSON tidak valid. Pastikan tanda kutip dan koma benar.', 'error');
+      }
+    };
+
+    window.disconnectFirebase = async function() {
+      if (fbUnsubscribeSnapshot) {
+        fbUnsubscribeSnapshot();
+        fbUnsubscribeSnapshot = null;
+      }
+      localStorage.removeItem(STORAGE_FB_CONFIG);
+      if (fbApp) {
+        try { await deleteApp(fbApp); } catch (_) {}
+      }
+      fbApp = null;
+      fbAuth = null;
+      fbDb = null;
+      fbUser = null;
+      updateGithubAuthUI(null);
+      const input = document.getElementById('fb-config-input');
+      if (input) input.value = '';
+      setFbStatus('⚪ Belum Terhubung', false, false);
+      showToast('Koneksi Firebase diputuskan.');
+    };
+
+    window.uploadDataToFirebase = async function() {
+      if (!fbDb || fbIsApplyingRemote) {
+        if (!fbDb) showToast('Hubungkan Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const payload = {
+          schoolData,
+          budgetData,
+          transactions,
+          rekananList,
+          komponenList,
+          subKegiatanList,
+          updatedBy: fbUser?.email || fbUser?.displayName || fbUser?.uid || 'guest',
+          updatedAt: new Date().toISOString()
+        };
+        await setDoc(getSharedDocRef(), payload, { merge: true });
+        const lastEl = document.getElementById('fb-last-sync');
+        if (lastEl) lastEl.textContent = 'Terakhir di-upload ke Cloud: ' + new Date().toLocaleString('id-ID');
+        showToast('Seluruh data berhasil disimpan ke Firebase Cloud!');
+      } catch (err) {
+        console.error('Upload error:', err);
+        showToast('Gagal upload ke Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
+      }
+    };
+
+    window.downloadDataFromFirebase = async function() {
+      if (!fbDb) {
+        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
+        return;
+      }
+      try {
+        const snap = await getDoc(getSharedDocRef());
+        if (!snap.exists()) {
+          showToast('Belum ada data backup tersimpan di Firebase.', 'error');
+          return;
+        }
+        applyCloudPayload(snap.data());
         showToast('Data berhasil dimuat dari Firebase Cloud!');
       } catch (err) {
         console.error('Download error:', err);
@@ -3917,17 +4044,13 @@
 
     window.initFirebaseFromSavedConfig = async function() {
       const saved = localStorage.getItem(STORAGE_FB_CONFIG);
-      const input = document.getElementById('fb-config-input');
+      let cfg = DEFAULT_BOSP_FIREBASE_CONFIG;
       if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (input) input.value = JSON.stringify(parsed, null, 2);
-          await connectFirebaseConfig(parsed);
-        } catch (_) {}
-      } else {
-        if (input) input.value = JSON.stringify(DEFAULT_FB_CONFIG, null, 2);
-        await connectFirebaseConfig(DEFAULT_FB_CONFIG);
+        try { cfg = JSON.parse(saved); } catch (_) {}
       }
+      const input = document.getElementById('fb-config-input');
+      if (input) input.value = JSON.stringify(cfg, null, 2);
+      await connectFirebaseConfig(cfg);
     };
   </script>
 </body>
