@@ -637,18 +637,34 @@
                 <button type="button" onclick="saveAndConnectFirebase()" class="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl font-extrabold shadow-sm transition">
                   🔗 Simpan &amp; Hubungkan Firebase
                 </button>
+                <button type="button" onclick="copyFirestoreRules()" class="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2.5 rounded-xl font-extrabold shadow-sm flex items-center gap-2 transition">
+                  <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span>Salin Firestore Rules</span>
+                </button>
                 <button type="button" onclick="disconnectFirebase()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl font-bold transition">
                   Putuskan Koneksi
                 </button>
               </div>
 
-              <div class="pt-4 border-t border-sky-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button type="button" onclick="uploadDataToFirebase()" class="bg-indigo-600 hover:bg-indigo-700 text-white py-3 px-4 rounded-xl font-extrabold shadow-sm transition">
-                  ☁️ Simpan / Upload Data ke Firebase
-                </button>
-                <button type="button" onclick="downloadDataFromFirebase()" class="bg-teal-600 hover:bg-teal-700 text-white py-3 px-4 rounded-xl font-extrabold shadow-sm transition">
-                  📥 Ambil / Muat Data dari Firebase
-                </button>
+              <div class="bg-slate-900 text-slate-100 rounded-xl p-3.5 border border-slate-700 space-y-2">
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                  <span class="font-bold text-amber-300">Rekomendasi Firestore Rules (Firebase Console → Firestore → Rules)</span>
+                  <button type="button" onclick="copyFirestoreRules()" class="text-sky-300 hover:text-white font-bold underline">
+                    Salin
+                  </button>
+                </div>
+                <pre id="firestore-rules-code" class="font-mono text-[10.5px] leading-relaxed overflow-x-auto text-emerald-200 select-all">rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /artifacts/{appId}/public/data/lpj_bosp_shared/{docId} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}</pre>
+              </div>
+
+              <div class="pt-3 border-t border-sky-100 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-[11px] text-emerald-900 font-semibold">
+                ⚡ Mode Sinkronisasi Otomatis Aktif: Setiap perubahan data langsung tersimpan ke Firebase &amp; otomatis dimuat saat dibuka di komputer lain tanpa tombol manual.
               </div>
 
               <div id="fb-last-sync" class="text-[11px] text-slate-500 italic">
@@ -1352,6 +1368,9 @@
     function saveToStorage(key, value) {
       try {
         localStorage.setItem(key, JSON.stringify(value));
+        if (typeof window.scheduleFirebaseAutoUpload === 'function') {
+          window.scheduleFirebaseAutoUpload();
+        }
       } catch (e) {
         showToast('Penyimpanan browser penuh. Hapus foto besar atau backup data.', 'error');
       }
@@ -3712,6 +3731,43 @@
         window.initFirebaseFromSavedConfig();
       }
     });
+
+    function copyFirestoreRules() {
+      const rulesEl = document.getElementById('firestore-rules-code');
+      const rulesText = rulesEl ? rulesEl.textContent.trim() : `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /artifacts/{appId}/public/data/lpj_bosp_shared/{docId} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}`;
+
+      let copied = false;
+      try {
+        const helper = document.createElement('textarea');
+        helper.value = rulesText;
+        helper.setAttribute('readonly', '');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(helper);
+      } catch (_) {
+        copied = false;
+      }
+
+      if (copied) {
+        showToast('Firestore Rules berhasil disalin ke clipboard!');
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rulesText)
+          .then(() => showToast('Firestore Rules berhasil disalin ke clipboard!'))
+          .catch(() => showToast('Gagal menyalin otomatis. Silakan blok & salin manual.', 'error'));
+      } else {
+        showToast('Gagal menyalin otomatis. Silakan blok & salin manual.', 'error');
+      }
+    }
   </script>
 
   <!-- INTEGRASI FIREBASE FIRESTORE (MODULAR SDK v11.6.1) -->
@@ -3745,6 +3801,12 @@
     let fbUser = null;
     let fbUnsubscribeSnapshot = null;
     let fbIsApplyingRemote = false;
+    let fbAutoUploadTimer = null;
+    let fbHasInitialRemoteHydrated = false;
+
+    function isValidFirebaseApiKey(apiKey) {
+      return typeof apiKey === 'string' && /^AIza[0-9A-Za-z\-_]{20,}$/.test(apiKey.trim());
+    }
 
     function setFbStatus(text, isConnected = false, isError = false) {
       const badge = document.getElementById('fb-status-badge');
@@ -3839,14 +3901,50 @@
       fbUnsubscribeSnapshot = onSnapshot(
         getSharedDocRef(),
         (snap) => {
-          if (!snap.exists()) return;
+          if (!snap.exists()) {
+            fbHasInitialRemoteHydrated = true;
+            return;
+          }
+          if (snap.metadata && snap.metadata.hasPendingWrites) return;
           applyCloudPayload(snap.data());
+          fbHasInitialRemoteHydrated = true;
         },
         (err) => {
           console.error('Realtime sync error:', err);
         }
       );
     }
+
+    async function pushCloudPayload(silent = true) {
+      if (!fbDb || fbIsApplyingRemote || !fbHasInitialRemoteHydrated) return;
+      try {
+        const payload = {
+          schoolData,
+          budgetData,
+          transactions,
+          rekananList,
+          komponenList,
+          subKegiatanList,
+          updatedBy: fbUser?.email || fbUser?.displayName || fbUser?.uid || 'guest',
+          updatedAt: new Date().toISOString()
+        };
+        await setDoc(getSharedDocRef(), payload, { merge: true });
+        const lastEl = document.getElementById('fb-last-sync');
+        if (lastEl) lastEl.textContent = 'Auto-save Firebase: ' + new Date().toLocaleString('id-ID');
+        if (!silent) showToast('Seluruh data berhasil disimpan ke Firebase Cloud!');
+      } catch (err) {
+        console.error('Auto upload error:', err);
+        if (!silent) showToast('Gagal upload ke Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
+      }
+    }
+
+    window.scheduleFirebaseAutoUpload = function() {
+      if (!fbDb || fbIsApplyingRemote || !fbHasInitialRemoteHydrated) return;
+      if (fbAutoUploadTimer) clearTimeout(fbAutoUploadTimer);
+      fbAutoUploadTimer = setTimeout(() => {
+        pushCloudPayload(true);
+      }, 800);
+    };
 
     async function connectFirebaseConfig(configObj) {
       try {
@@ -3886,16 +3984,31 @@
         if (isDefaultEnvProject && typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
           const cred = await signInWithCustomToken(fbAuth, __initial_auth_token);
           fbUser = cred.user;
+        } else if (!isValidFirebaseApiKey(configObj.apiKey)) {
+          fbUser = { uid: 'default-school', isAnonymous: true };
+          setFbStatus('⚠️ API Key Perlu Dicek (Mode Lokal)', false, true);
+          startRealtimeListener();
+          showToast('API Key Firebase tidak valid/diblokir. Periksa Firebase Console → Project settings.', 'error');
+          return false;
         } else if (!fbAuth.currentUser) {
           try {
             const cred = await signInAnonymously(fbAuth);
             fbUser = cred.user;
           } catch (authErr) {
-            if (authErr && (authErr.code === 'auth/admin-restricted-operation' || authErr.code === 'auth/configuration-not-found')) {
+            const code = authErr?.code || '';
+            if (
+              code === 'auth/admin-restricted-operation' ||
+              code === 'auth/configuration-not-found' ||
+              code === 'auth/api-key-not-valid.-please-pass-a-valid-api-key.'
+            ) {
               fbUser = { uid: 'default-school', isAnonymous: true };
-              setFbStatus('🟢 Terhubung (Sync GitHub / Publik)', true, false);
+              setFbStatus(
+                code.includes('api-key') ? '⚠️ API Key Invalid (Sync Terbatas)' : '🟢 Terhubung (Sync GitHub / Publik)',
+                !code.includes('api-key'),
+                code.includes('api-key')
+              );
               startRealtimeListener();
-              return true;
+              return !code.includes('api-key');
             }
             throw authErr;
           }
@@ -3908,8 +4021,14 @@
         return true;
       } catch (err) {
         console.error('Firebase connect error:', err);
-        setFbStatus('🔴 Gagal Terhubung', false, true);
-        showToast('Gagal menghubungkan Firebase: ' + (err.message || 'Periksa konfigurasi JSON'), 'error');
+        const code = err?.code || '';
+        if (code.includes('api-key')) {
+          setFbStatus('🔴 API Key Tidak Valid', false, true);
+          showToast('Firebase API Key ditolak/tidak valid. Salin ulang Web API Key dari Firebase Console → Project settings.', 'error');
+        } else {
+          setFbStatus('🔴 Gagal Terhubung', false, true);
+          showToast('Gagal menghubungkan Firebase: ' + (err.message || 'Periksa konfigurasi JSON'), 'error');
+        }
         return false;
       }
     }
@@ -3990,56 +4109,16 @@
       fbAuth = null;
       fbDb = null;
       fbUser = null;
+      fbHasInitialRemoteHydrated = false;
+      if (fbAutoUploadTimer) {
+        clearTimeout(fbAutoUploadTimer);
+        fbAutoUploadTimer = null;
+      }
       updateGithubAuthUI(null);
       const input = document.getElementById('fb-config-input');
       if (input) input.value = '';
       setFbStatus('⚪ Belum Terhubung', false, false);
       showToast('Koneksi Firebase diputuskan.');
-    };
-
-    window.uploadDataToFirebase = async function() {
-      if (!fbDb || fbIsApplyingRemote) {
-        if (!fbDb) showToast('Hubungkan Firebase terlebih dahulu.', 'error');
-        return;
-      }
-      try {
-        const payload = {
-          schoolData,
-          budgetData,
-          transactions,
-          rekananList,
-          komponenList,
-          subKegiatanList,
-          updatedBy: fbUser?.email || fbUser?.displayName || fbUser?.uid || 'guest',
-          updatedAt: new Date().toISOString()
-        };
-        await setDoc(getSharedDocRef(), payload, { merge: true });
-        const lastEl = document.getElementById('fb-last-sync');
-        if (lastEl) lastEl.textContent = 'Terakhir di-upload ke Cloud: ' + new Date().toLocaleString('id-ID');
-        showToast('Seluruh data berhasil disimpan ke Firebase Cloud!');
-      } catch (err) {
-        console.error('Upload error:', err);
-        showToast('Gagal upload ke Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
-      }
-    };
-
-    window.downloadDataFromFirebase = async function() {
-      if (!fbDb) {
-        showToast('Hubungkan Firebase terlebih dahulu.', 'error');
-        return;
-      }
-      try {
-        const snap = await getDoc(getSharedDocRef());
-        if (!snap.exists()) {
-          showToast('Belum ada data backup tersimpan di Firebase.', 'error');
-          return;
-        }
-        applyCloudPayload(snap.data());
-        showToast('Data berhasil dimuat dari Firebase Cloud!');
-      } catch (err) {
-        console.error('Download error:', err);
-        showToast('Gagal mengambil data dari Firebase: ' + (err.message || 'Periksa aturan Firestore'), 'error');
-      }
     };
 
     window.initFirebaseFromSavedConfig = async function() {
